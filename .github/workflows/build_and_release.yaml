@@ -144,7 +144,38 @@ jobs:
             tar -xf "$file" -C skia
           fi
           ls skia/out
+      # windows-latest already ships Ninja (and MSYS2, but with C:\msys64\usr\bin
+      # NOT on PATH), while aseprite/get-ninja@main runs a script that calls bare
+      # `unzip` -> exit code 127. Use the image's ninja, and fall back to
+      # curl.exe + tar.exe (both proven to work on this image) if it is missing.
+      - name: Ninja (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (Get-Command ninja -ErrorAction SilentlyContinue) {
+            Write-Host 'Using the ninja that ships with the runner image'
+            & ninja --version
+            exit 0
+          }
+
+          Write-Host 'ninja not found, downloading it'
+          $version = '1.12.0'
+          $url = "https://github.com/ninja-build/ninja/releases/download/v$version/ninja-win.zip"
+          curl.exe -fL --retry 5 --retry-delay 5 --retry-all-errors -o ninja.zip $url
+          if ($LASTEXITCODE -ne 0) { throw "ninja download failed with exit $LASTEXITCODE" }
+
+          $dir = Join-Path $env:RUNNER_TEMP 'ninja'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          tar.exe -xf ninja.zip -C $dir
+          if ($LASTEXITCODE -ne 0) { throw "ninja extraction failed with exit $LASTEXITCODE" }
+
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'ninja.exe') --version
+
       - uses: aseprite/get-ninja@main
+        if: runner.os != 'Windows'
       - uses: ilammy/msvc-dev-cmd@v1.13.0
         if: runner.os == 'Windows'
       - name: Generating Makefiles
