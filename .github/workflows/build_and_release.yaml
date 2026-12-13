@@ -80,21 +80,70 @@ jobs:
         shell: bash
         run: |
           git clone --recurse-submodules -j8 https://github.com/aseprite/aseprite --branch ${{ needs.fetch-aseprite-info.outputs.release-tag }}
-      - name: Install Skia
+      # Skia download/extract: no choco, no wget, no unzip. Only tools that ship
+      # with the runner image are used (curl.exe, tar.exe, PowerShell).
+      - name: Install Skia (Windows)
+        if: runner.os == 'Windows'
+        working-directory: aseprite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # Use the exact Skia revision that this Aseprite/laf checkout expects.
+          $tag = 'm124-08a5439a6b'
+          if (Test-Path 'laf/misc/skia-tag.txt') {
+            $tag = (Get-Content 'laf/misc/skia-tag.txt' -Raw).Trim()
+          }
+          $url = "https://github.com/aseprite/skia/releases/download/$tag/Skia-Windows-Release-x64.zip"
+          Write-Host "Skia source: $url"
+
+          curl.exe -fL --retry 5 --retry-delay 5 --retry-all-errors `
+            --ssl-revoke-best-effort -o skia.zip $url
+          if ($LASTEXITCODE -ne 0) { throw "curl failed with exit code $LASTEXITCODE" }
+
+          $size = (Get-Item skia.zip).Length
+          Write-Host ("skia.zip = {0:N1} MB" -f ($size / 1MB))
+          if ($size -lt 10MB) { throw "skia.zip is suspiciously small ($size bytes)" }
+
+          New-Item -ItemType Directory -Force -Path skia | Out-Null
+          tar.exe -xf skia.zip -C skia
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'tar.exe failed, falling back to Expand-Archive'
+            Expand-Archive -LiteralPath skia.zip -DestinationPath skia -Force
+          }
+
+          if (-not (Test-Path 'skia/out')) {
+            throw 'Skia archive did not contain an out/ directory'
+          }
+          Get-ChildItem 'skia/out' | Select-Object -ExpandProperty Name
+
+      - name: Install Skia (macOS/Linux)
+        if: runner.os != 'Windows'
         working-directory: aseprite
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Windows" ]] ; then
-            choco install wget -y --no-progress
-            wget https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Windows-Release-x64.zip
-            unzip Skia-Windows-Release-x64.zip -d skia
-          elif [[ "${{ runner.os }}" == "macOS" ]] ; then
-            wget https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-macOS-Release-arm64.zip
-            unzip Skia-macOS-Release-arm64.zip -d skia
-          else
-            wget https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Linux-Release-x64.zip
-            unzip Skia-Linux-Release-x64.zip -d skia
+          set -euo pipefail
+          tag="m124-08a5439a6b"
+          if [[ -f laf/misc/skia-tag.txt ]]; then
+            tag="$(xargs < laf/misc/skia-tag.txt)"
           fi
+          if [[ "${{ runner.os }}" == "macOS" ]] ; then
+            file="Skia-macOS-Release-arm64.zip"
+          else
+            file="Skia-Linux-Release-x64.zip"
+          fi
+          url="https://github.com/aseprite/skia/releases/download/${tag}/${file}"
+          echo "Skia source: $url"
+          curl -fL --retry 5 --retry-delay 5 -o "$file" "$url"
+          mkdir -p skia
+          if command -v unzip >/dev/null 2>&1 ; then
+            unzip -q "$file" -d skia
+          elif command -v 7z >/dev/null 2>&1 ; then
+            7z x -y -oskia "$file" > /dev/null
+          else
+            tar -xf "$file" -C skia
+          fi
+          ls skia/out
       - uses: aseprite/get-ninja@main
       - uses: ilammy/msvc-dev-cmd@v1.13.0
         if: runner.os == 'Windows'
@@ -113,7 +162,7 @@ jobs:
           fi
 
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=10.9 \
             -DENABLE_TESTS=OFF \
             -DENABLE_I18N_STRINGS=ON \
